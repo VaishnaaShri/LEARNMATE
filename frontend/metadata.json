@@ -1,0 +1,6 @@
+{
+  "name": "LearnMate",
+  "description": "An accessible, adaptive learning companion for first-year engineering students, built with particular emphasis on blind and low-vision learners.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
