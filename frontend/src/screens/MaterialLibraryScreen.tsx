@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
+import type { Session } from '@supabase/supabase-js';
 import {
   Camera,
   CheckCircle2,
@@ -9,9 +10,14 @@ import {
   Upload,
 } from 'lucide-react';
 import { useAccessibility } from '../context/AccessibilityContext';
+import { MaterialAccount } from '../components/ui/MaterialAccount';
+import { PdfQuestions } from '../components/ui/PdfQuestions';
+import { API_CONFIG } from '../services/config';
+import { supabase } from '../services/supabaseClient';
 import { DEMO_LESSONS, TOPIC_ORDER } from '../data/demoData';
 import {
   deleteDocument,
+  downloadDocument,
   fetchDocuments,
   uploadDocument,
 } from '../services/learnMateApi';
@@ -39,11 +45,47 @@ function formatBytes(bytes: number): string {
   return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
 }
 
-export const MaterialLibraryScreen: React.FC<MaterialLibraryScreenProps> = ({
+export const MaterialLibraryScreen: React.FC<MaterialLibraryScreenProps> = ({ onNavigate }) => {
+  const { language } = useAccessibility();
+  const isTa = language === 'ta';
+  const live = API_CONFIG.usePrivateDocuments;
+  const [session, setSession] = useState<Session | null | undefined>(undefined);
+
+  useEffect(() => {
+    if (!supabase) return;
+    const { data } = supabase.auth.onAuthStateChange((_event, nextSession) => {
+      setSession(nextSession);
+    });
+    return () => data.subscription.unsubscribe();
+  }, []);
+
+  return (
+    <div className="space-y-8">
+      <header className="space-y-1.5">
+        <h1 className="text-3xl font-bold tracking-tight m-0" style={{ color: 'var(--lm-ink)' }}>
+          {isTa ? 'பாடப் பொருள் நூலகம்' : 'Material Library'}
+        </h1>
+      </header>
+      {supabase && <MaterialAccount client={supabase} isTa={isTa} session={session} />}
+      {live && !session ? (
+        session === null && (
+          <p className="text-sm" style={{ color: 'var(--lm-ink-secondary)' }}>
+            {isTa ? 'தனிப்பட்ட PDF நூலகத்தைப் பயன்படுத்த உள்நுழையவும்.' : 'Sign in to upload and view your private PDFs.'}
+          </p>
+        )
+      ) : (
+        <MaterialLibraryWorkspace key={live ? session?.user.id : 'demo'} onNavigate={onNavigate} />
+      )}
+    </div>
+  );
+};
+
+const MaterialLibraryWorkspace: React.FC<MaterialLibraryScreenProps> = ({
   onNavigate,
 }) => {
   const { language, previewState, setPreviewState, announce } = useAccessibility();
   const isTa = language === 'ta';
+  const live = API_CONFIG.usePrivateDocuments;
 
   const [documents, setDocuments] = useState<StudyDocument[]>([]);
   const [loading, setLoading] = useState(true);
@@ -66,13 +108,20 @@ export const MaterialLibraryScreen: React.FC<MaterialLibraryScreenProps> = ({
   const [dragging, setDragging] = useState(false);
 
   const [pendingDelete, setPendingDelete] = useState<StudyDocument | null>(null);
+  const [questionDocument, setQuestionDocument] = useState<StudyDocument | null>(null);
+  const [downloading, setDownloading] = useState<string | null>(null);
+  const [actionError, setActionError] = useState<string | null>(null);
+  const documentRevision = useRef(0);
 
   const loadDocs = useCallback(async () => {
+    const revision = documentRevision.current;
     setLoading(true);
     setError(null);
     try {
       const response = await fetchDocuments();
-      setDocuments(response.data);
+      if (revision === documentRevision.current) {
+        setDocuments(response.data);
+      }
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unable to fetch study materials.');
     } finally {
@@ -94,6 +143,10 @@ export const MaterialLibraryScreen: React.FC<MaterialLibraryScreenProps> = ({
 
     const isPdf = file.type === 'application/pdf';
     const isImage = ['image/png', 'image/jpeg', 'image/webp'].includes(file.type);
+    if (live && !isPdf) {
+      setUploadError(isTa ? 'தனிப்பட்ட நூலகம் PDF கோப்புகளை மட்டும் ஏற்கிறது.' : 'The private library accepts PDF files only.');
+      return;
+    }
     if (!isPdf && !isImage) {
       setUploadError(
         isTa
@@ -106,7 +159,7 @@ export const MaterialLibraryScreen: React.FC<MaterialLibraryScreenProps> = ({
     setSelectedFile(file);
     setDocKind(isPdf ? 'pdf' : 'photo');
     if (!docTitle.trim()) {
-      setDocTitle(file.name.replace(/\.[^.]+$/, '').replace(/[_-]+/g, ' '));
+      setDocTitle(file.name.replace(/\.[^.]+$/, '').replace(/[_-]+/g, ' ').slice(0, 200));
     }
     announce(
       isTa
@@ -147,13 +200,18 @@ export const MaterialLibraryScreen: React.FC<MaterialLibraryScreenProps> = ({
         file: selectedFile,
         altText: docKind === 'photo' ? altText : undefined,
       });
+      documentRevision.current += 1;
       setDocuments((prev) => [response.data, ...prev]);
       setSelectedFile(null);
       setDocTitle('');
       setAltText('');
       if (fileInputRef.current) fileInputRef.current.value = '';
       setUploadSuccess(
-        isTa
+        !response.isDemoData
+          ? isTa
+            ? `"${response.data.title}" உங்கள் தனிப்பட்ட நூலகத்தில் சேமிக்கப்பட்டது.`
+            : `"${response.data.title}" was saved privately.`
+          : isTa
           ? `"${response.data.title}" உள்ளூர் அமர்வில் சேர்க்கப்பட்டது. FastAPI இணைக்கப்பட்டவுடன் OCR இயங்கும்.`
           : `"${response.data.title}" was added to this session library. Server-side OCR will run once FastAPI and Supabase Storage are connected.`
       );
@@ -169,12 +227,32 @@ export const MaterialLibraryScreen: React.FC<MaterialLibraryScreenProps> = ({
     if (!pendingDelete) return;
     const target = pendingDelete;
     setPendingDelete(null);
+    setActionError(null);
     try {
       await deleteDocument(target.id);
+      documentRevision.current += 1;
       setDocuments((prev) => prev.filter((d) => d.id !== target.id));
       announce(`Removed ${target.title} from material library.`);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Unable to delete document.');
+      setActionError(err instanceof Error ? err.message : 'Unable to delete document.');
+    }
+  };
+
+  const handleDownload = async (doc: StudyDocument) => {
+    setDownloading(doc.id);
+    setActionError(null);
+    try {
+      const pdf = await downloadDocument(doc.id);
+      const url = URL.createObjectURL(pdf);
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = doc.fileName;
+      link.click();
+      window.setTimeout(() => URL.revokeObjectURL(url), 30000);
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : 'Unable to download PDF.');
+    } finally {
+      setDownloading(null);
     }
   };
 
@@ -200,31 +278,26 @@ export const MaterialLibraryScreen: React.FC<MaterialLibraryScreenProps> = ({
 
   return (
     <div className="space-y-8">
-      <header className="space-y-1.5">
-        <h1 className="text-3xl font-bold tracking-tight m-0" style={{ color: 'var(--lm-ink)' }}>
-          {isTa ? 'பாடப் பொருள் நூலகம்' : 'Material Library'}
-        </h1>
-        <p className="text-base m-0 max-w-2xl" style={{ color: 'var(--lm-ink-secondary)' }}>
-          {isTa
-            ? 'பாடப்புத்தக PDF கோப்புகள் மற்றும் வகுப்பறைப் பலகைப் புகைப்படங்களைப் பதிவேற்றி, மாற்று உரை (alt text) மற்றும் தலைப்புகளுடன் நிர்வகிக்கவும்.'
-            : 'Upload textbook PDFs and lecture board photographs with structured alt-text descriptions, ready for future FastAPI OCR and Supabase Storage processing.'}
-        </p>
-      </header>
-
-      <DemoNoticeBar
-        language={language}
-        detailEn="Uploaded files stay in this browser session only. Actual file storage (Supabase Storage) and OCR text extraction (Python FastAPI) are planned for the backend integration phase."
-        detailTa="பதிவேற்றப்படும் கோப்புகள் இந்த உலாவி அமர்வில் மட்டுமே இருக்கும். உண்மையான சேமிப்பு மற்றும் OCR பிரித்தெடுத்தல் அடுத்த கட்டத்தில் FastAPI + Supabase உடன் இணைக்கப்படும்."
-      />
+      {!live && (
+        <DemoNoticeBar
+          language={language}
+          detailEn="Uploaded files stay in this browser session only. Connect Supabase to use your private PDF library."
+          detailTa="பதிவேற்றப்படும் கோப்புகள் இந்த உலாவி அமர்வில் மட்டுமே இருக்கும். தனிப்பட்ட PDF நூலகத்தைப் பயன்படுத்த Supabase ஐ இணைக்கவும்."
+        />
+      )}
 
       {/* Upload Form */}
       <section aria-labelledby="upload-heading" className="lm-panel p-5 sm:p-6 space-y-5">
         <div className="space-y-1">
           <h2 id="upload-heading" className="text-xl font-semibold m-0" style={{ color: 'var(--lm-ink)' }}>
-            {isTa ? 'PDF அல்லது புகைப்படத்தைப் பதிவேற்றவும்' : 'Upload PDF or Photograph'}
+            {live
+              ? isTa ? 'PDF பதிவேற்றம்' : 'Upload PDF'
+              : isTa ? 'PDF அல்லது புகைப்படத்தைப் பதிவேற்றவும்' : 'Upload PDF or Photograph'}
           </h2>
           <p className="text-sm m-0" style={{ color: 'var(--lm-ink-secondary)' }}>
-            {isTa
+            {live
+              ? isTa ? 'PDF மட்டும், அதிகபட்சம் 15 MB.' : 'PDF only, up to 15 MB.'
+              : isTa
               ? 'ஆதரிக்கப்படும் கோப்புகள்: PDF, PNG, JPEG, WebP (அதிகபட்சம் 15 MB).'
               : 'Accepted formats: PDF, PNG, JPEG, WebP up to 15 MB.'}
           </p>
@@ -264,7 +337,9 @@ export const MaterialLibraryScreen: React.FC<MaterialLibraryScreenProps> = ({
                     : 'Drag and drop a study file here, or choose from your device'}
               </p>
               <p className="text-xs m-0" style={{ color: 'var(--lm-ink-muted)' }}>
-                {isTa
+                {live
+                  ? isTa ? 'பாட PDF கோப்புகள்' : 'Lecture handouts or study notes in PDF format'
+                  : isTa
                   ? 'வகுப்பறைப் பலகைப் படங்கள் அல்லது பாட PDF கோப்புகள்'
                   : 'Lecture handouts, scanned worksheets, or whiteboard photos'}
               </p>
@@ -274,7 +349,8 @@ export const MaterialLibraryScreen: React.FC<MaterialLibraryScreenProps> = ({
               ref={fileInputRef}
               id="material-file-input"
               type="file"
-              accept=".pdf,image/png,image/jpeg,image/webp"
+              accept={live ? '.pdf,application/pdf' : '.pdf,image/png,image/jpeg,image/webp'}
+              aria-label={isTa ? 'பாடக் கோப்பைத் தேர்ந்தெடுக்கவும்' : 'Choose study file'}
               onChange={(e) => handleFilePicked(e.target.files?.[0] ?? null)}
               className="sr-only"
             />
@@ -316,6 +392,7 @@ export const MaterialLibraryScreen: React.FC<MaterialLibraryScreenProps> = ({
                 id="doc-title"
                 type="text"
                 value={docTitle}
+                maxLength={200}
                 onChange={(e) => setDocTitle(e.target.value)}
                 placeholder={isTa ? 'எ.கா., தொடர் சுற்று பலகைக் குறிப்புகள்' : 'e.g., Series Circuits Whiteboard Notes'}
                 className="lm-input w-full px-3.5 py-2.5 text-sm min-h-[44px]"
@@ -395,7 +472,7 @@ export const MaterialLibraryScreen: React.FC<MaterialLibraryScreenProps> = ({
           <div className="flex flex-wrap items-center gap-3">
             <button
               type="submit"
-              disabled={uploading}
+              disabled={uploading || loading}
               className="lm-btn-primary px-5 py-2.5 text-sm min-h-[44px] whitespace-nowrap"
             >
               {uploading
@@ -459,7 +536,7 @@ export const MaterialLibraryScreen: React.FC<MaterialLibraryScreenProps> = ({
               className="inline-flex rounded-md overflow-hidden"
               style={{ border: 'var(--lm-border-width) solid var(--lm-border-strong)' }}
             >
-              {(['all', 'pdf', 'photo'] as const).map((kind) => (
+              {(['all', 'pdf', 'photo'] as const).filter((kind) => !live || kind !== 'photo').map((kind) => (
                 <button
                   key={kind}
                   type="button"
@@ -490,6 +567,8 @@ export const MaterialLibraryScreen: React.FC<MaterialLibraryScreenProps> = ({
 
         {effectiveLoading && <LoadingSkeleton label="Loading study materials" rows={3} />}
 
+        {actionError && <p role="alert" className="text-sm" style={{ color: 'var(--lm-danger)' }}>{actionError}</p>}
+
         {!effectiveLoading && effectiveError && (
           <ErrorBanner
             title={isTa ? 'பாடப் பொருட்கள் ஏற்றப்படவில்லை' : 'Could not load materials'}
@@ -514,7 +593,9 @@ export const MaterialLibraryScreen: React.FC<MaterialLibraryScreenProps> = ({
             }
             description={
               documents.length === 0 || previewState === 'empty'
-                ? isTa
+                ? live
+                  ? isTa ? 'மேலுள்ள படிவத்தைப் பயன்படுத்தி PDF கோப்பைப் பதிவேற்றவும்.' : 'Upload a PDF above to add it to your private library.'
+                  : isTa
                   ? 'தொடங்குவதற்கு மேலே உள்ள படிவத்தின் மூலம் PDF அல்லது புகைப்படத்தைப் பதிவேற்றவும்.'
                   : 'Upload a textbook PDF or whiteboard photograph above to build your accessible study library.'
                 : isTa
@@ -627,14 +708,37 @@ export const MaterialLibraryScreen: React.FC<MaterialLibraryScreenProps> = ({
                       <>
                         <CheckCircle2 className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
                         <span>
-                          {isTa ? 'மாதிரி குறிப்பு ஆவணம்' : 'Demonstration reference material'}
+                          {doc.isDemoRecord
+                            ? isTa ? 'மாதிரி குறிப்பு ஆவணம்' : 'Demonstration reference material'
+                            : isTa ? 'தனிப்பட்ட PDF' : 'Private PDF'}
                         </span>
                       </>
                     )}
                   </p>
                 </div>
 
-                <div className="flex items-center gap-2 shrink-0">
+                <div className="flex flex-wrap items-center gap-2">
+                  {live && (
+                    <>
+                      <button
+                        type="button"
+                        onClick={() => setQuestionDocument(doc)}
+                        className="lm-btn-secondary px-4 py-2 text-sm min-h-[42px] whitespace-nowrap"
+                      >
+                        {isTa ? 'PDF பற்றிக் கேளுங்கள்' : 'Ask this PDF'}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleDownload(doc)}
+                        disabled={downloading !== null}
+                        className="lm-btn-secondary px-4 py-2 text-sm min-h-[42px] whitespace-nowrap"
+                      >
+                        {downloading === doc.id
+                          ? isTa ? 'பதிவிறக்குகிறது…' : 'Downloading…'
+                          : isTa ? 'PDF பதிவிறக்கம்' : 'Download PDF'}
+                      </button>
+                    </>
+                  )}
                   <button
                     type="button"
                     onClick={() => onNavigate('learn', doc.topicId)}
@@ -657,6 +761,10 @@ export const MaterialLibraryScreen: React.FC<MaterialLibraryScreenProps> = ({
         )}
       </section>
 
+      {questionDocument && (
+        <PdfQuestions document={questionDocument} isTa={isTa} onClose={() => setQuestionDocument(null)} />
+      )}
+
       {/* Delete confirmation dialog */}
       <AccessibleDialog
         open={Boolean(pendingDelete)}
@@ -664,8 +772,8 @@ export const MaterialLibraryScreen: React.FC<MaterialLibraryScreenProps> = ({
         description={
           pendingDelete
             ? isTa
-              ? `"${pendingDelete.title}" உங்கள் இந்த அமர்வு நூலகத்திலிருந்து நீக்கப்படும்.`
-              : `"${pendingDelete.title}" will be removed from this session’s material library.`
+              ? `"${pendingDelete.title}" உங்கள் நூலகத்திலிருந்து நீக்கப்படும்.`
+              : `"${pendingDelete.title}" will be removed from your material library.`
             : undefined
         }
         onClose={() => setPendingDelete(null)}

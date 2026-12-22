@@ -2,21 +2,24 @@ import type { BackendIntegrationInfo } from '../types/learnmate';
 
 const rawApiUrl = (import.meta.env.VITE_API_BASE_URL ?? '').trim();
 const rawSupabaseUrl = (import.meta.env.VITE_SUPABASE_URL ?? '').trim();
-const rawSupabaseAnonKey = (import.meta.env.VITE_SUPABASE_ANON_KEY ?? '').trim();
+const supabasePublishableKey =
+  (import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY ?? '').trim() ||
+  (import.meta.env.VITE_SUPABASE_ANON_KEY ?? '').trim();
 const rawDemoFlag = (import.meta.env.VITE_USE_DEMO_DATA ?? 'true').trim().toLowerCase();
 
 export const API_CONFIG = {
   baseUrl: rawApiUrl.replace(/\/+$/, ''),
   timeoutMs: 12000,
   useDemoData: rawApiUrl.length === 0 || rawDemoFlag !== 'false',
+  usePrivateDocuments: Boolean(rawSupabaseUrl && supabasePublishableKey && (import.meta.env.DEV || rawApiUrl)),
   supabaseUrl: rawSupabaseUrl,
-  supabaseAnonKey: rawSupabaseAnonKey,
+  supabasePublishableKey,
 } as const;
 
 export const BACKEND_INTEGRATION_INFO: BackendIntegrationInfo = {
   apiBaseUrl: API_CONFIG.baseUrl || 'Not configured (demo mode)',
   demoMode: API_CONFIG.useDemoData,
-  supabaseConfigured: Boolean(API_CONFIG.supabaseUrl && API_CONFIG.supabaseAnonKey),
+  supabaseConfigured: Boolean(API_CONFIG.supabaseUrl && API_CONFIG.supabasePublishableKey),
   plannedEndpoints: [
     'GET /api/v1/dashboard',
     'GET /api/v1/documents',

@@ -66,8 +66,8 @@ export async function fetchDashboardSummary(): Promise<ApiResponse<LearnerProgre
 }
 
 export async function fetchDocuments(): Promise<ApiResponse<StudyDocument[]>> {
-  if (!API_CONFIG.useDemoData) {
-    const data = await apiRequest<StudyDocument[]>('/api/v1/documents');
+  if (API_CONFIG.usePrivateDocuments) {
+    const data = await apiRequest<StudyDocument[]>('/api/v1/documents', { timeoutMs: 60000 });
     return wrapLive(data);
   }
   await delay(120);
@@ -95,7 +95,7 @@ export async function uploadDocument(
     });
   }
 
-  if (!API_CONFIG.useDemoData) {
+  if (API_CONFIG.usePrivateDocuments) {
     const formData = new FormData();
     formData.append('file', payload.file);
     formData.append('title', payload.title);
@@ -108,6 +108,7 @@ export async function uploadDocument(
       method: 'POST',
       body: formData,
       isFormData: true,
+      timeoutMs: 60000,
     });
     return wrapLive(data);
   }
@@ -168,9 +169,10 @@ export async function uploadDocument(
 }
 
 export async function deleteDocument(documentId: string): Promise<ApiResponse<{ deleted: boolean }>> {
-  if (!API_CONFIG.useDemoData) {
+  if (API_CONFIG.usePrivateDocuments) {
     await apiRequest<void>(`/api/v1/documents/${encodeURIComponent(documentId)}`, {
       method: 'DELETE',
+      timeoutMs: 60000,
     });
     return wrapLive({ deleted: true });
   }
@@ -182,6 +184,32 @@ export async function deleteDocument(documentId: string): Promise<ApiResponse<{ 
   }
   demoDocuments = demoDocuments.filter((doc) => doc.id !== documentId);
   return wrapDemo({ deleted: true });
+}
+
+export function downloadDocument(documentId: string): Promise<Blob> {
+  return apiRequest<Blob>(`/api/v1/documents/${encodeURIComponent(documentId)}/download`, {
+    responseType: 'blob',
+    timeoutMs: 60000,
+  });
+}
+
+export type PdfQuestionResult = {
+  status: 'found' | 'no_text' | 'no_match';
+  passages: { page: number; text: string; source: 'text' | 'ocr' }[];
+  ocr_notice: 'not_configured' | 'partial' | null;
+};
+
+export function askDocument(
+  documentId: string,
+  question: string,
+  signal: AbortSignal,
+): Promise<PdfQuestionResult> {
+  return apiRequest<PdfQuestionResult>(`/api/v1/documents/${encodeURIComponent(documentId)}/ask`, {
+    method: 'POST',
+    body: { question },
+    signal,
+    timeoutMs: 60000,
+  });
 }
 
 export async function fetchLesson(topicId: TopicId): Promise<ApiResponse<Lesson>> {

@@ -1,5 +1,5 @@
 import { API_CONFIG } from './config';
-import { getSupabaseAccessToken } from './supabasePlaceholder';
+import { getSupabaseAccessToken } from './supabaseClient';
 import type { ApiError } from '../types/learnmate';
 
 export class LearnMateApiError extends Error {
@@ -21,6 +21,8 @@ interface RequestOptions {
   body?: unknown;
   isFormData?: boolean;
   signal?: AbortSignal;
+  responseType?: 'blob';
+  timeoutMs?: number;
 }
 
 /**
@@ -28,7 +30,7 @@ interface RequestOptions {
  * Automatically attaches Supabase Bearer tokens when authentication is wired.
  */
 export async function apiRequest<T>(path: string, options: RequestOptions = {}): Promise<T> {
-  if (!API_CONFIG.baseUrl) {
+  if (!API_CONFIG.baseUrl && !import.meta.env.DEV) {
     throw new LearnMateApiError({
       code: 'BACKEND_NOT_CONFIGURED',
       message: 'Python FastAPI backend URL is not configured. Using demonstration data instead.',
@@ -37,7 +39,7 @@ export async function apiRequest<T>(path: string, options: RequestOptions = {}):
   }
 
   const controller = new AbortController();
-  const timer = window.setTimeout(() => controller.abort(), API_CONFIG.timeoutMs);
+  const timer = window.setTimeout(() => controller.abort(), options.timeoutMs ?? API_CONFIG.timeoutMs);
 
   const onExternalAbort = () => controller.abort();
   options.signal?.addEventListener('abort', onExternalAbort);
@@ -46,7 +48,7 @@ export async function apiRequest<T>(path: string, options: RequestOptions = {}):
     const token = await getSupabaseAccessToken();
     const headers: Record<string, string> = {};
 
-    if (!options.isFormData) {
+    if (options.body !== undefined && !options.isFormData) {
       headers['Content-Type'] = 'application/json';
     }
     if (token) {
@@ -86,6 +88,10 @@ export async function apiRequest<T>(path: string, options: RequestOptions = {}):
 
     if (response.status === 204) {
       return undefined as T;
+    }
+
+    if (options.responseType === 'blob') {
+      return (await response.blob()) as T;
     }
 
     return (await response.json()) as T;
