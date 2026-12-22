@@ -1,0 +1,5 @@
+fastapi
+httpx
+PyMuPDF
+python-multipart
+uvicorn[standard]

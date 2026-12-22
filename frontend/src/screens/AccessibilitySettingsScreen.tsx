@@ -57,6 +57,28 @@ export const AccessibilitySettingsScreen: React.FC = () => {
     announce,
   } = useAccessibility();
   const isTa = language === 'ta';
+  const [backendHealth, setBackendHealth] = React.useState<'idle' | 'checking' | 'online' | 'offline'>('idle');
+
+  const backendHealthLabel = {
+    idle: '',
+    checking: isTa ? 'இணைப்பைச் சரிபார்க்கிறது…' : 'Checking connection…',
+    online: isTa ? 'FastAPI இணைக்கப்பட்டுள்ளது.' : 'FastAPI connected.',
+    offline: isTa ? 'FastAPI சேவையகத்தை அணுக முடியவில்லை.' : 'FastAPI is unavailable. Start the backend and try again.',
+  }[backendHealth];
+
+  async function checkBackendHealth() {
+    setBackendHealth('checking');
+    try {
+      const response = await fetch('/health', {
+        cache: 'no-store',
+        signal: AbortSignal.timeout(5000),
+      });
+      const isHealthy = response.ok && (await response.json())?.status === 'ok';
+      setBackendHealth(isHealthy ? 'online' : 'offline');
+    } catch {
+      setBackendHealth('offline');
+    }
+  }
 
   const handleContrast = (mode: ContrastMode) => {
     void updatePreferences({ contrastMode: mode });
@@ -472,6 +494,21 @@ export const AccessibilitySettingsScreen: React.FC = () => {
             <p className="font-semibold m-0" style={{ color: 'var(--lm-ink)' }}>
               Planned Python FastAPI Service Layer
             </p>
+            {import.meta.env.DEV && (
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={checkBackendHealth}
+                  disabled={backendHealth === 'checking'}
+                  className="lm-btn-secondary px-3 py-2 min-h-[42px] disabled:opacity-60"
+                >
+                  {isTa ? 'FastAPI இணைப்பைச் சரிபார்' : 'Check FastAPI connection'}
+                </button>
+                <p role="status" className="m-0" style={{ color: 'var(--lm-ink-secondary)' }}>
+                  {backendHealthLabel}
+                </p>
+              </div>
+            )}
             <p className="m-0" style={{ color: 'var(--lm-ink-secondary)' }}>
               Base URL: <span className="lm-mono">{BACKEND_INTEGRATION_INFO.apiBaseUrl}</span>
             </p>
